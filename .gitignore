@@ -1,0 +1,12 @@
+# Build and packaging output
+/.build/
+/dist/
+/DerivedData/
+
+# Local SwiftPM and Xcode state
+/.swiftpm/
+xcuserdata/
+*.xcuserstate
+
+# Finder metadata
+.DS_Store
