@@ -5,13 +5,20 @@ let package = Package(
     name: "FreeShiAMy",
     platforms: [.macOS(.v12)],
     products: [
-        .executable(name: "FreeShiAMyIME", targets: ["FreeShiAMyIME"]),
-        .executable(name: "FreeShiAMySetup", targets: ["FreeShiAMySetup"]),
+        .library(name: "FreeShiAMyCore", targets: ["FreeShiAMyCore"]),
     ],
     targets: [
-        .target(name: "FreeShiAMyCore"),
-        .executableTarget(name: "FreeShiAMyIME", dependencies: ["FreeShiAMyCore"]),
-        .executableTarget(name: "FreeShiAMySetup"),
-        .testTarget(name: "FreeShiAMyCoreTests", dependencies: ["FreeShiAMyCore"]),
+        .target(
+            name: "CFreeShiAMyCore",
+            linkerSettings: [.linkedLibrary("compression")]
+        ),
+        .target(
+            name: "FreeShiAMyCore",
+            dependencies: ["CFreeShiAMyCore"]
+        ),
+        .testTarget(
+            name: "FreeShiAMyCoreTests",
+            dependencies: ["FreeShiAMyCore"]
+        ),
     ]
 )

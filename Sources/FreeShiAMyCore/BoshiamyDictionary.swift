@@ -1,4 +1,30 @@
+import CFreeShiAMyCore
 import Foundation
+
+final class FSDictBox: @unchecked Sendable {
+    let ptr: OpaquePointer
+
+    init(ptr: OpaquePointer) {
+        self.ptr = ptr
+    }
+
+    deinit {
+        fs_dict_free(ptr)
+    }
+}
+
+func readStringList(_ list: inout FSStringList) -> [String] {
+    var result: [String] = []
+    result.reserveCapacity(Int(list.count))
+    for i in 0..<list.count {
+        var len = 0
+        if let cstr = fs_strlist_get(&list, i, &len) {
+            let buf = UnsafeBufferPointer(start: UnsafeRawPointer(cstr).assumingMemoryBound(to: UInt8.self), count: len)
+            result.append(String(decoding: buf, as: UTF8.self))
+        }
+    }
+    return result
+}
 
 public struct BoshiamyDictionary: Sendable {
     public enum LoadError: LocalizedError, Equatable {
@@ -9,190 +35,108 @@ public struct BoshiamyDictionary: Sendable {
         }
     }
 
-    let inputKeys: Set<Character>
-    let maxCodeLength: Int
-
-    private let exactValues: [String: [String]]
-    private let longerValues: [String: [String]]
-    private let orderedCodes: [String]
-    private let codesByValue: [String: [String]]
-    private let firstReading: [String: String]
-    private let valuesByReading: [String: [String]]
-    private let valuesBySyllable: [String: [String]]
-    private let simplifiedCharacters: [Unicode.Scalar: String]
+    let box: FSDictBox
 
     public init(table: String, phonetics: String? = nil, simplified: String? = nil) throws {
-        let rows = Self.rows(in: table)
-        guard !rows.isEmpty else { throw LoadError.emptyTable }
-
-        var exactValues: [String: [String]] = [:]
-        var longerValues: [String: [String]] = [:]
-        var orderedCodes: [String] = []
-        var codesByValue: [String: Set<String>] = [:]
-        var inputKeys: Set<Character> = []
-        var maxCodeLength = 0
-
-        for (code, value) in rows {
-            if exactValues[code] == nil {
-                orderedCodes.append(code)
-                inputKeys.formUnion(code)
-                maxCodeLength = max(maxCodeLength, code.count)
+        let ptr: OpaquePointer? = table.withCString { tPtr in
+            let tLen = table.utf8.count
+            func withOptCString<R>(_ s: String?, _ body: (UnsafePointer<CChar>?, Int) -> R) -> R {
+                guard let s else { return body(nil, 0) }
+                return s.withCString { body($0, s.utf8.count) }
             }
-            exactValues[code, default: []].append(value)
-            codesByValue[value, default: []].insert(code)
-
-            var prefix = code.dropLast()
-            while !prefix.isEmpty {
-                longerValues[String(prefix), default: []].append(value)
-                prefix = prefix.dropLast()
+            return withOptCString(phonetics) { pPtr, pLen in
+                withOptCString(simplified) { sPtr, sLen in
+                    fs_dict_load_text(tPtr, tLen, pPtr, pLen, sPtr, sLen)
+                }
             }
         }
+        guard let ptr else { throw LoadError.emptyTable }
+        self.box = FSDictBox(ptr: ptr)
+    }
 
-        self.inputKeys = inputKeys
-        self.maxCodeLength = maxCodeLength
-        self.exactValues = exactValues.mapValues(Self.unique)
-        self.longerValues = longerValues.mapValues(Self.unique)
-        self.orderedCodes = orderedCodes
-        self.codesByValue = codesByValue.mapValues { codes in
-            codes.sorted { lhs, rhs in
-                if lhs.count == rhs.count { return lhs.utf8.lexicographicallyPrecedes(rhs.utf8) }
-                return lhs.count < rhs.count
-            }
+    public init(binaryFileURL url: URL) throws {
+        guard let ptr = url.path.withCString({ fs_dict_load_fsdb_file($0) }) else {
+            throw LoadError.emptyTable
         }
+        self.box = FSDictBox(ptr: ptr)
+    }
 
-        var firstReading: [String: String] = [:]
-        var valuesByReading: [String: [String]] = [:]
-        var valuesBySyllable: [String: [String]] = [:]
-        for (reading, rawValue) in Self.rows(in: phonetics ?? "") {
-            let value = rawValue.components(separatedBy: " #")[0].trimmingCharacters(in: .whitespaces)
-            guard value.unicodeScalars.count == 1 else { continue }
-            if firstReading[value] == nil { firstReading[value] = reading }
-            valuesByReading[reading, default: []].append(value)
-            valuesBySyllable[Self.withoutTone(reading), default: []].append(value)
-        }
-        self.firstReading = firstReading
-        self.valuesByReading = valuesByReading.mapValues(Self.unique)
-        self.valuesBySyllable = valuesBySyllable.mapValues(Self.unique)
+    var inputKeys: Set<Character> {
+        var list = FSStringList()
+        fs_strlist_init(&list)
+        defer { fs_strlist_free(&list) }
+        fs_dict_input_keys(box.ptr, &list)
+        return Set(readStringList(&list).compactMap(\.first))
+    }
 
-        var simplifiedCharacters: [Unicode.Scalar: String] = [:]
-        for line in (simplified ?? "").split(whereSeparator: \.isNewline) {
-            let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            guard fields.count == 2, fields[0].unicodeScalars.count == 1,
-                  let source = fields[0].unicodeScalars.first,
-                  let target = fields[1].split(whereSeparator: \.isWhitespace).first else { continue }
-            simplifiedCharacters[source] = String(target)
-        }
-        self.simplifiedCharacters = simplifiedCharacters
+    var maxCodeLength: Int {
+        Int(fs_dict_max_code_length(box.ptr))
     }
 
     func exact(_ code: String) -> [String] {
-        exactValues[code.lowercased()] ?? []
+        var list = FSStringList()
+        fs_strlist_init(&list)
+        defer { fs_strlist_free(&list) }
+        code.withCString { fs_dict_exact(box.ptr, $0, code.utf8.count, &list) }
+        return readStringList(&list)
     }
 
     func prefix(_ code: String) -> [String] {
-        let normalized = code.lowercased()
-        return Self.unique((exactValues[normalized] ?? []) + (longerValues[normalized] ?? []))
+        var list = FSStringList()
+        fs_strlist_init(&list)
+        defer { fs_strlist_free(&list) }
+        code.withCString { fs_dict_prefix(box.ptr, $0, code.utf8.count, &list) }
+        return readStringList(&list)
     }
 
     func wildcard(_ pattern: String) -> [String] {
-        let tokens = Array(pattern.lowercased())
-        guard !tokens.isEmpty else { return [] }
-        let codes = orderedCodes.lazy.filter { Self.matches($0, tokens: tokens) }
-        return Self.unique(codes.flatMap { exactValues[$0] ?? [] })
+        var list = FSStringList()
+        fs_strlist_init(&list)
+        defer { fs_strlist_free(&list) }
+        pattern.withCString { fs_dict_wildcard(box.ptr, $0, pattern.utf8.count, &list) }
+        return readStringList(&list)
     }
 
     func homophones(of value: String) -> [String] {
-        guard let reading = firstReading[value], let values = valuesByReading[reading] else { return [value] }
-        return Self.unique([value] + values)
+        var list = FSStringList()
+        fs_strlist_init(&list)
+        defer { fs_strlist_free(&list) }
+        value.withCString { fs_dict_homophones(box.ptr, $0, value.utf8.count, &list) }
+        return readStringList(&list)
     }
 
     func values(forPronunciation code: String, matchTone: Bool) -> [String] {
-        let normalized = code.lowercased()
-        if matchTone { return valuesByReading[normalized] ?? [] }
-        return valuesBySyllable[Self.withoutTone(normalized)] ?? []
+        var list = FSStringList()
+        fs_strlist_init(&list)
+        defer { fs_strlist_free(&list) }
+        code.withCString { fs_dict_pronunciation(box.ptr, $0, code.utf8.count, matchTone, &list) }
+        return readStringList(&list)
     }
 
     func simplified(_ value: String) -> String {
-        var result = ""
-        for scalar in value.unicodeScalars {
-            if let replacement = simplifiedCharacters[scalar] {
-                result.append(replacement)
-            } else {
-                result.unicodeScalars.append(scalar)
-            }
+        let cap = value.utf8.count * 4 + 16
+        var buf = [CChar](repeating: 0, count: cap)
+        let n = value.withCString { cstr in
+            fs_dict_simplified(box.ptr, cstr, value.utf8.count, &buf, cap)
         }
-        return result
+        return String(decoding: buf.prefix(n).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     public func codes(for value: String) -> [String] {
-        codesByValue[value] ?? []
+        var list = FSStringList()
+        fs_strlist_init(&list)
+        defer { fs_strlist_free(&list) }
+        value.withCString { fs_dict_codes_for(box.ptr, $0, value.utf8.count, &list) }
+        return readStringList(&list)
     }
 
     func shortestUniqueCode(for value: String) -> String? {
-        codes(for: value).first { exactValues[$0]?.count == 1 }
-    }
-
-    private static func rows(in text: String) -> [(code: String, value: String)] {
-        let content = text.hasPrefix("\u{FEFF}") ? text.dropFirst() : text[...]
-        let lines = content.split(whereSeparator: \.isNewline).map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        var buf = [CChar](repeating: 0, count: 64)
+        var len = 0
+        let ok = value.withCString { cstr in
+            fs_dict_shortest_unique_code(box.ptr, cstr, value.utf8.count, &buf, buf.count, &len)
         }
-        let sectionMarkers = lines.map { line in
-            line.lowercased().split(whereSeparator: \.isWhitespace)
-        }
-        let hasSections = sectionMarkers.contains(["%chardef", "begin"])
-        var inCharacterDefinitions = !hasSections
-        var rows: [(String, String)] = []
-
-        for (line, marker) in zip(lines, sectionMarkers) {
-            if marker == ["%chardef", "begin"] {
-                inCharacterDefinitions = true
-            } else if marker == ["%chardef", "end"] {
-                inCharacterDefinitions = false
-            } else if inCharacterDefinitions, !line.hasPrefix("%"), !line.hasPrefix("# "),
-                      let separator = line.firstIndex(where: \.isWhitespace) {
-                let code = line[..<separator].lowercased()
-                let value = line[separator...].trimmingCharacters(in: .whitespaces)
-                if !value.isEmpty { rows.append((code, value)) }
-            }
-        }
-        return rows
-    }
-
-    private static func withoutTone(_ code: String) -> String {
-        guard let last = code.last, ZhuyinKeyboard.toneKeys.contains(last) else { return code }
-        return String(code.dropLast())
-    }
-
-    private static func unique<S: Sequence>(_ values: S) -> [String] where S.Element == String {
-        var seen: Set<String> = []
-        return values.filter { seen.insert($0).inserted }
-    }
-
-    private static func matches(_ code: String, tokens: [Character]) -> Bool {
-        let keys = Array(code)
-        var keyIndex = 0
-        var tokenIndex = 0
-        var lastManyToken: Int?
-        var lastManyEnd = 0
-
-        while keyIndex < keys.count {
-            if tokenIndex < tokens.count, tokens[tokenIndex] == "[" || tokens[tokenIndex] == "*" {
-                lastManyToken = tokenIndex
-                lastManyEnd = keyIndex
-                tokenIndex += 1
-            } else if tokenIndex < tokens.count,
-                      tokens[tokenIndex] == "]" || tokens[tokenIndex] == "?" || tokens[tokenIndex] == keys[keyIndex] {
-                keyIndex += 1
-                tokenIndex += 1
-            } else if let lastManyToken {
-                lastManyEnd += 1
-                keyIndex = lastManyEnd
-                tokenIndex = lastManyToken + 1
-            } else {
-                return false
-            }
-        }
-        return tokens[tokenIndex...].allSatisfy { $0 == "[" || $0 == "*" }
+        guard ok else { return nil }
+        return String(decoding: buf.prefix(len).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }
