@@ -484,7 +484,15 @@ static NSString *joinStrList(const FSStringList *list, NSString *sep) {
             if ([chars isEqualToString:@">"]) { *outKind = FS_KEY_PAGE_DOWN; return YES; }
             if ([chars isEqualToString:@"?"]) { *outKind = FS_KEY_FIRST_PAGE; return YES; }
         }
-        if (allAsciiLetters) { *outKind = FS_KEY_LITERAL; *outText = chars; return YES; }
+        if (allAsciiLetters) {
+            if (!_zhuyinActive && _engine.mode != FS_MODE_ENGLISH) {
+                BOOL capsLock = (mods & NSEventModifierFlagCapsLock) != 0;
+                chars = capsLock ? chars.uppercaseString : chars.lowercaseString;
+            }
+            *outKind = FS_KEY_LITERAL;
+            *outText = chars;
+            return YES;
+        }
     }
     if ([chars isEqualToString:@"*"] || [chars isEqualToString:@"?"]) {
         *outKind = FS_KEY_LITERAL; *outText = chars; return YES;

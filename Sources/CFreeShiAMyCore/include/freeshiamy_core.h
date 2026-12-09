@@ -123,6 +123,7 @@ typedef struct {
     FSStringList candidates;
     int32_t page;
     int32_t highlighted_index;
+    bool has_explicit_highlight;
     FSOutputMode mode;
     bool is_full_width;
     FSCodeAssistance code_assistance;

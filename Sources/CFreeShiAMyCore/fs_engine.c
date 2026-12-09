@@ -161,6 +161,7 @@ static void show_candidates(FSEngine *e, uint32_t selectable) {
     e->selectable_count = selectable;
     e->page = 0;
     e->highlighted_index = selectable > 0 ? 0 : -1;
+    e->has_explicit_highlight = false;
 }
 
 void fs_engine_init(FSEngine *engine, FSDict *dict) {
@@ -474,6 +475,7 @@ static FSInputResult engine_change_page(FSEngine *e, int32_t index) {
     if (index >= pc) index = pc - 1;
     e->page = index;
     e->highlighted_index = fs_engine_is_keyboard_selectable(e, 0) ? 0 : -1;
+    e->has_explicit_highlight = false;
     return res_consumed();
 }
 
@@ -481,9 +483,11 @@ static FSInputResult engine_move_highlight(FSEngine *e, int32_t delta) {
     if (!fs_engine_is_keyboard_selectable(e, e->highlighted_index)) {
         return e->code_len == 0 ? res_passthrough() : res_invalid();
     }
-    int32_t abs_idx = e->page * FS_PAGE_SIZE + e->highlighted_index + delta;
+    int32_t current_idx = e->page * FS_PAGE_SIZE + e->highlighted_index;
+    int32_t abs_idx = current_idx + delta;
     if (abs_idx < 0) abs_idx = 0;
     if (abs_idx >= (int32_t)e->selectable_count) abs_idx = (int32_t)e->selectable_count - 1;
+    if (abs_idx != current_idx) e->has_explicit_highlight = true;
     e->page = abs_idx / FS_PAGE_SIZE;
     e->highlighted_index = abs_idx % FS_PAGE_SIZE;
     return res_consumed();
@@ -697,6 +701,9 @@ FSInputResult fs_engine_handle(FSEngine *engine, FSKeyKind kind,
         return engine_space(engine);
     case FS_KEY_ENTER:
     case FS_KEY_RAW_COMMIT: {
+        if (kind == FS_KEY_ENTER && engine->has_explicit_highlight) {
+            return engine_select(engine, engine->highlighted_index, false);
+        }
         if (engine->code_len == 0) return res_passthrough();
         char raw[FS_MAX_CODE_BYTES];
         size_t raw_len = 0;
